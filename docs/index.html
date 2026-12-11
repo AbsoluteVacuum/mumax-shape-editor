@@ -80,6 +80,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 #msgs li.error { color: var(--err); }
 #msgs li.ignored, #msgs li.info { color: var(--muted); }
 #msgs li.ok { color: var(--ok); }
+#msgs li.warn { color: var(--ink); }
 #props { flex: 2.4 1 0px; min-height: 60px; overflow: auto; }
 #props .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 12px; border-bottom: 1px dashed var(--line); }
 #props > .card, #props > .chain { margin: 6px 12px; }
@@ -104,6 +105,9 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 #props .pname { font: 600 12px var(--font-code); color: var(--ink); cursor: text; border-radius: 3px; padding: 1px 3px; }
 #props .pname[data-rename]:hover { background: var(--bg); outline: 1px dashed var(--line); }
 #props .pname-input { font: 600 12px var(--font-code); width: auto; padding: 0 3px; }
+#props .from { font: italic 11px var(--font-code); color: var(--muted); }
+#bashbar[hidden] { display: none; }
+#bashbar .bv { font: 12px var(--font-code); color: var(--ink); }
 #props .add { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px 12px; }
 
 .stage { display: flex; flex-direction: column; min-width: 300px; min-height: 0; flex: 2.8 1 0px; }
@@ -150,6 +154,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
     <button id="fit" title="Fit the view to the mesh or shapes">Fit</button>
     <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
+    <label class="cluster" title="Off: dragging a shape pans the view instead of moving the shape"><input id="dragOn" type="checkbox" checked><span class="lbl">Dragging enabled</span></label>
   </div>
   <div class="spacer"></div>
   <div class="cluster">
@@ -203,6 +208,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
         <button id="delbtn" title="Delete the selected statements (Del)">Delete</button>
       </div>
     </div>
+    <div class="bank" id="bashbar" hidden></div>
     <div class="wrap" id="wrap"><canvas id="cv"></canvas><div id="hud"></div></div>
     <div id="legend"></div>
     <div class="hint">Drag a shape to move it (snaps to cell edges and centres, hold Shift for free movement) · Shift+click to multi-select · Alt+drag moves the inner variable under the cursor · Double-click to edit parameters · Wheel to zoom, drag empty space to pan · Arrow keys nudge</div>
@@ -225,11 +231,12 @@ const RE = {
   num: /(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y,
   id: /[\p{L}_][\p{L}\p{N}_]*/uy,
   str: /"(?:[^"\\\n]|\\.)*"|`[^`]*`/y,
+  bvar: /\$(?:\{[A-Za-z_]\w*(?:\[\$?\w+\])?\}|[A-Za-z_]\w*)/y,   // bash $X, ${X}, ${ARR[IDX]}
   op: /:=|==|!=|<=|>=|&&|\|\||\+\+|--|[-+*\/(),.;=<>!{}\[\]%]/y,
 };
 function lex(src) {
   const toks = [];
-  const ends = () => { const p = toks[toks.length - 1]; return p && (p.t === 'num' || p.t === 'id' || p.t === 'str' || p.v === ')' || p.v === ']' || p.v === '}'); };
+  const ends = () => { const p = toks[toks.length - 1]; return p && (p.t === 'num' || p.t === 'id' || p.t === 'str' || p.t === 'bvar' || p.v === ')' || p.v === ']' || p.v === '}'); };
   let i = 0;
   while (i < src.length) {
     const c = src[i];
@@ -242,7 +249,7 @@ function lex(src) {
       i = e; continue;
     }
     let m = null, t = null;
-    for (const k of ['num', 'id', 'str', 'op']) { RE[k].lastIndex = i; if ((m = RE[k].exec(src))) { t = k; break; } }
+    for (const k of ['num', 'id', 'str', 'bvar', 'op']) { RE[k].lastIndex = i; if ((m = RE[k].exec(src))) { t = k; break; } }
     if (!m) { toks.push({ t: 'bad', v: c, s: i, e: i + 1 }); i++; continue; }
     const v = m[0];
     if (v === ';') toks.push({ t: 'nl', v, s: i, e: i });
@@ -282,6 +289,7 @@ function parse(src) {
     if (t.t === 'num') return mk({ k: 'num', v: parseFloat(t.v) }, t.s, t.e);
     if (t.t === 'str') return mk({ k: 'str', v: t.v.slice(1, -1) }, t.s, t.e);
     if (t.t === 'id') return mk({ k: 'id', name: t.v }, t.s, t.e);
+    if (t.t === 'bvar') return mk({ k: 'bvar', v: t.v }, t.s, t.e);
     if (t.v === '(') { const x = expr(); const c = expect(')'); return mk({ k: 'paren', x }, t.s, c.e); }
     fail(t, t.t === 'eof' || t.t === 'nl' ? 'unexpected end of statement' : `unexpected "${t.v}"`);
   }
@@ -347,6 +355,7 @@ function pr(n) {
     case 'num': return String(n.v);
     case 'str': return JSON.stringify(n.v);
     case 'id': return n.name;
+    case 'bvar': return n.v;
     case 'paren': return '(' + pr(n.x) + ')';
     case 'un': return n.op + pr(n.x);
     case 'bin': return pr(n.a) + ' ' + n.op + ' ' + pr(n.b);
@@ -572,6 +581,48 @@ function makeMethod(op, s, a) {
 const isShape = v => v && typeof v === 'object' && typeof v.f === 'function';
 function shapeKey(n) { return n._k || (n._k = n.op + '(' + n.a.join(',') + (n.k.length ? ';' + n.k.map(shapeKey).join(';') : '') + ')'); }
 
+/* ---------------- 2b. Bash parameter sweeps: //bash: lines + $X / ${X} / ${ARR[IDX]} ---------------- */
+// Supports what a sweep header needs: ARR=( a "b" c ), X=${ARR[IDX]}, X=$Y, X=literal.
+// IDX is any name used as an array index; its own //bash: assignment is ignored. The sweep bar has
+// one row per X=${ARR[IDX]} (or per ${ARR[IDX]} used directly in the script); rows sharing IDX move
+// together, and arrays sharing IDX must have equal lengths (else an error, index runs to the shortest).
+const BREF = /\$(?:\{([A-Za-z_]\w*)(?:\[\$?(\w+)\])?\}|([A-Za-z_]\w*))/;
+function bashEnv(src, sel) {
+  const arrays = {}, vals = {}, from = {}, sw = {}, rows = [], errors = [];
+  for (const [, a, i] of src.matchAll(/\$\{([A-Za-z_]\w*)\[\$?([A-Za-z_]\w*)\]\}/g)) (sw[i] ||= new Set()).add(a);
+  const len = i => Math.min(...[...sw[i]].filter(a => arrays[a]).map(a => arrays[a].length));
+  const cur = i => Math.max(0, Math.min(sel[i] || 0, len(i) - 1));
+  const get = (name, idx) => idx != null ? arrays[name]?.[/^\d+$/.test(idx) ? +idx : cur(idx)]
+    : sw[name] ? String(cur(name)) : name in vals ? vals[name] : arrays[name]?.[0];   // bash: $ARR is ${ARR[0]}
+  const unq = w => w.replace(/^(["'])(.*)\1$/, '$2');
+  for (const bl of src.matchAll(/^[ \t]*\/\/[ \t]*bash:(.*)$/gm)) {
+    const m = bl[1].trim().match(/^(?:export\s+|declare\s+-a\s+)?([A-Za-z_]\w*)=(.*)$/);
+    if (!m || sw[m[1]]) continue;
+    const [, name, rhs] = m, arr = rhs.match(/^\((.*)\)/);
+    if (arr) { arrays[name] = (arr[1].match(/"[^"]*"|'[^']*'|[^\s"']+/g) || []).map(unq); continue; }
+    const def = rhs.replace(/\s+#.*$/, '').trim(), r = unq(def), ref = r.match(BREF);
+    vals[name] = r.replace(new RegExp(BREF.source, 'g'), (_, a, i, b) => get(a || b, i) ?? '');
+    if (ref && ref[2] != null) {
+      from[name] = `${ref[1]}[${ref[2]}]`;
+      if (!arrays[ref[1]]) errors.push({ pos: bl.index, text: `${name}=${def}: array ${ref[1]} is not defined` });
+      else if (sw[ref[2]]) rows.push({ label: `${name}=${def}`, arr: ref[1], idx: ref[2], pos: bl.index });
+    }
+  }
+  // arrays indexed directly in the script, e.g. Circle(${DIAMS[DIAMID]}*nm)
+  for (const m of src.matchAll(/\$\{([A-Za-z_]\w*)\[\$?([A-Za-z_]\w*)\]\}/g))
+    if (arrays[m[1]] && !rows.some(r => r.arr === m[1] && r.idx === m[2])) rows.push({ label: m[0], arr: m[1], idx: m[2], pos: m.index });
+  for (const i in sw) {
+    const A = [...sw[i]].filter(a => arrays[a]);
+    const pos = rows.find(r => r.idx === i)?.pos ?? 0;
+    if (new Set(A.map(a => arrays[a].length)).size > 1)
+      errors.push({ pos, text: `index ${i} is shared by arrays of different lengths: ${A.map(a => `${a} (${arrays[a].length})`).join(', ')}` });
+    else if (A.length > 1)   // often intended (paired sweep values), but easy to do by accident
+      errors.push({ pos, kind: 'warn', text: `note: index ${i} is shared by ${A.join(', ')}; they change together` });
+  }
+  const lookup = t => { const m = t.match(BREF); return m && get(m[1] || m[3], m[2]); };
+  return { arrays, vals, from, errors, lookup, rows: rows.map(r => ({ ...r, cur: cur(r.idx) })), picks: Object.keys(from).map(n => [n, vals[n]]) };
+}
+
 /* ---------------- 3. Evaluator ---------------- */
 const MATH1 = ['abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh', 'cbrt', 'ceil', 'cos', 'cosh', 'exp', 'exp2', 'expm1', 'floor', 'log', 'log10',
   'log1p', 'log2', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc'];
@@ -594,6 +645,11 @@ function evaluate(prog) {
         if (k === 'pi') return Math.PI; if (k === 'inf') return Infinity;
         if (k === 'true') return true; if (k === 'false') return false;
         throw new Error(`undefined: ${n.name}`);
+      }
+      case 'bvar': {
+        const v = S.bash.lookup(n.v);
+        if (v == null) throw new Error(`bash variable ${n.v} is not defined (add a //bash: line)`);
+        return v.trim() !== '' && isFinite(+v) ? +v : v;
       }
       case 'un': { const v = ev(n.x, st); if (n.op === '!') return !v; num(v, n); return n.op === '-' ? -v : v; }
       case 'bin': {
@@ -685,6 +741,7 @@ const S = {                                   // application state
   prog: null, env: null, all: [], items: [], vis: {}, mesh: null, sel: [], panel: null,
   view: { cx: 0, cy: 0, s: 2e9 },            // s = device px per metre
   mode: 'shapes', layer: 0, z: 0, W: 0, H: 0, R: 1,
+  bash: null, bashSel: {},                    // bash sweep: index variable -> chosen index
   maskCache: new Map(), maskView: '', cellCache: null, dragging: null,
 };
 const PALETTE = ['#d9822b', '#2f9e77', '#8e5bd6', '#c2416b', '#5b8c2a', '#2b8fb3', '#b0892a'];
@@ -895,7 +952,9 @@ function fit() {
 /* ---------------- 5. Run + editing ---------------- */
 const srcEl = $('src');
 function run() {
+  S.bash = bashEnv(srcEl.value, S.bashSel); buildBashBar();
   const prog = parse(srcEl.value), env = evaluate(prog);
+  env.msgs.unshift(...S.bash.errors.map(e => ({ kind: e.kind || 'error', line: lineOf(prog.src, e.pos), pos: e.pos, text: e.text })));
   S.prog = prog; S.env = env; S.all = env.items; S.mesh = env.meshFinal;
   S.items = [...S.all.filter(i => !i.used), ...S.all.filter(i => i.used)].filter(isVisible);
   CELL = S.mesh ? S.mesh.c : [10e-9, 10e-9, 10e-9];
@@ -916,6 +975,25 @@ function run() {
   if (!S.fromPanel) buildPanel();
   scheduleRender(); hud();
 }
+function buildBashBar() {
+  const bar = $('bashbar'), B = S.bash; bar.hidden = !B.rows.length;
+  bar.innerHTML = '<span class="cluster"><span class="lbl">Sweep</span></span>' + B.rows.map(r =>
+    `<div class="cluster"><span class="bv" title="Index ${esc(r.idx)} is set here (its //bash: assignment is ignored); rows with the same index move together">${esc(r.label)}</span><div class="seg">` +
+    B.arrays[r.arr].map((v, i) => `<button data-idx="${esc(r.idx)}" data-i="${i}" aria-pressed="${i === r.cur}">${esc(v)}</button>`).join('') +
+    '</div></div>').join('');
+}
+// bash variables an expression depends on, directly or through script variables
+function bashDeps(n, seen = new Set()) {
+  if (n.k === 'bvar') return [n.v];
+  if (n.k === 'id') {
+    const r = S.env && S.env.vars[lc(n.name)];
+    if (!r || !r.stmt.expr || seen.has(r.stmt)) return [];
+    seen.add(r.stmt); return bashDeps(r.stmt.expr, seen);
+  }
+  return [n.a, n.b, n.x, ...(n.k === 'call' ? [n.fn, ...n.args] : [])].flatMap(c => c ? bashDeps(c, seen) : []);
+}
+const bashHint = deps => deps.map(d => { const m = d.match(BREF), f = S.bash.from[m[1] || m[3]]; return `${d} = ${S.bash.lookup(d)}${f ? ` ← ${f}` : ''}`; }).join('; ')
+  + '. Set by the //bash: sweep, change it with the Sweep switches.';
 function showMsgs(env) {
   const ul = $('msgs'); ul.innerHTML = '';
   const add = (cls, text, pos) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; if (pos != null) li.onclick = () => { srcEl.focus(); srcEl.setSelectionRange(pos, pos); }; ul.appendChild(li); };
@@ -1085,8 +1163,15 @@ function deleteSel() {
   if (S.panel != null && idxs.includes(S.panel)) S.panel = null;
   edit(prog => idxs.forEach(i => { if (prog.stmts[i]) prog.stmts[i].deleted = true; }));
 }
+// A trailing .Transl() whose arguments come from bash is part of the sweep: moves never rewrite it
+function movable(idx) {
+  const st = S.prog.stmts[idx], r = rootOf(st);
+  const deps = isMethodCall(r, 'transl') ? [...new Set(r.args.flatMap(a => bashDeps(a)))] : [];
+  if (deps.length) flash('info', `${st.name || 'shape'}: position is set by ${deps.join(', ')} (bash sweep), not movable`);
+  return !deps.length;
+}
 function nudge(dx, dy) {
-  const it = S.items.find(i => i.idx === S.sel[0]); if (!it) return;
+  const it = S.items.find(i => i.idx === S.sel[0]); if (!it || !movable(it.target)) return;
   edit(prog => applyMove(prog, it.target, dx, dy));
 }
 
@@ -1098,14 +1183,14 @@ cv.addEventListener('pointerdown', e => {
   if (hit) {
     if (e.shiftKey) { selectItem(hit.it.idx, true); return; }
     if (!S.sel.includes(hit.it.idx)) selectItem(hit.it.idx);
-    const st = S.prog.stmts[hit.target];
-    const [tx, ty] = currentTransl(st), org = apply(hit.M, tx, ty);
-    const det = hit.M[0] * hit.M[3] - hit.M[1] * hit.M[2];
-    S.dragging = { kind: 'move', target: hit.target, M: hit.M, det, org, start: p2w(px, py), text: srcEl.value, moved: false };
-  } else {
-    if (!e.shiftKey) selectItem(null);
-    S.dragging = { kind: 'pan', px, py, cx: S.view.cx, cy: S.view.cy };
-  }
+    if ($('dragOn').checked && movable(hit.target)) {
+      const [tx, ty] = currentTransl(S.prog.stmts[hit.target]), org = apply(hit.M, tx, ty);
+      const det = hit.M[0] * hit.M[3] - hit.M[1] * hit.M[2];
+      S.dragging = { kind: 'move', target: hit.target, M: hit.M, det, org, start: p2w(px, py), text: srcEl.value, moved: false };
+      return;
+    }
+  } else if (!e.shiftKey) selectItem(null);
+  S.dragging = { kind: 'pan', px, py, cx: S.view.cx, cy: S.view.cy };   // empty space, or dragging off / locked shape
 });
 cv.addEventListener('pointermove', e => {
   const px = e.offsetX * S.R, py = e.offsetY * S.R; hud(px, py);
@@ -1212,7 +1297,12 @@ function chainHtml(node, path, depth) {
         const shown = t === 'L' ? fmtNm(v * 1e9) : t === 'A' ? fmtNm(v * 180 / Math.PI) : fmtNm(v);
         const unit = t === 'L' ? 'nm' : t === 'A' ? '°' : '';
         params += `<label title="Sets ${esc(st.name)} := … (line ${lineOf(S.prog.src, st.s)}); every use of ${esc(st.name)} changes">${pname}<span class="var">${esc(a.name)} =</span><input data-var="${st.idx}" data-t="${t}" value="${shown}" inputmode="decimal">${unit}</label>`;
-      } else params += `<label>${pname}<span class="ro" title="expression: edit in the script">${esc(pr(a))}</span></label>`;
+      } else {
+        const deps = [...new Set(bashDeps(a))];
+        params += deps.length
+          ? `<label title="${esc(bashHint(deps))}">${pname}<span class="ro">${esc(pr(a))}</span><span class="from">from ${esc(deps.join(', '))}</span></label>`
+          : `<label>${pname}<span class="ro" title="expression: edit in the script">${esc(pr(a))}</span></label>`;
+      }
     });
     return open + head + (params ? `<div class="params">${params}</div>` : '') + nested + '</div>';
   });
@@ -1444,7 +1534,7 @@ function download(name, blob) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
 }
-function flash(kind, text) { const li = document.createElement('li'); li.className = kind; li.textContent = text; $('msgs').prepend(li); }
+function flash(kind, text) { if ($('msgs').firstChild?.textContent === text) return; const li = document.createElement('li'); li.className = kind; li.textContent = text; $('msgs').prepend(li); }
 
 /* ---------------- 8. PNG export: MuMax3 cell filling (engine/geom.go) ---------------- */
 function fillFractions(s, mesh, k, N) {
@@ -1524,15 +1614,17 @@ async function exportPng() {
   const geo = geometryShape(); if (!geo) { flash('error', 'Nothing to export: the script defines no shapes.'); return; }
   const N = Number($('smooth').value), [Nx, Ny] = m.N, fr = fillFractions(geo.f, m, S.layer, N);
   if (!fr.some(v => v !== 0)) flash('error', 'Warning: geometry is completely empty in this layer (MuMax3 would stop with "SetGeom: geometry completely empty").');
+  // current sweep choice in the file name, e.g. _DIAM250_RESONLEN700
+  const tag = (S.bash.picks.length ? S.bash.picks : S.bash.rows.map(r => [r.arr, S.bash.arrays[r.arr][r.cur]])).map(([n, v]) => `_${n}${String(v).replace(/[^\w.-]+/g, '_')}`).join('');
   const mumax = $('polarity').value === 'mumax', inv = mumax ? '' : '  (white = inside: invert before using with ImageShape)';
   if ($('bitmap').checked) {
-    const s = Math.max(N, 1), pix = bitmapPixels(geo.f, m, S.layer, s, mumax), name = `geometry_${Nx}x${Ny}_bitmap${s}.png`;
+    const s = Math.max(N, 1), pix = bitmapPixels(geo.f, m, S.layer, s, mumax), name = `geometry_${Nx}x${Ny}_bitmap${s}${tag}.png`;
     download(name, await grayPNG(s * Nx, s * Ny, pix));
     flash('ok', `Exported ${name}: ${s * Nx}×${s * Ny} px, ${s}×${s} per cell, layer ${S.layer}. Use: EdgeSmooth = ${N}; SetGeom(ImageShape("${name}"))` + inv);
     return;
   }
   const blob = await grayPNG(Nx, Ny, pngPixels(fr, Nx, Ny, mumax));
-  const name = `geometry_${Nx}x${Ny}_es${N}.png`;
+  const name = `geometry_${Nx}x${Ny}_es${N}${tag}.png`;
   download(name, blob);
   flash('ok', `Exported ${name}: 1 pixel per cell, layer ${S.layer}. Use: SetGeom(ImageShape("${name}"))` + inv);
 }
@@ -1551,6 +1643,7 @@ $('editbtn').onclick = () => { const it = S.items.find(i => i.idx === S.sel[0]);
 $('delbtn').onclick = deleteSel;
 $('undo').onclick = () => undo(-1); $('redo').onclick = () => undo(1);
 $('fit').onclick = fit;
+$('bashbar').onclick = e => { const b = e.target.closest('button[data-i]'); if (b) { S.bashSel[b.dataset.idx] = +b.dataset.i; run(); } };
 $('vShapes').onclick = () => { S.mode = 'shapes'; $('vShapes').setAttribute('aria-pressed', 'true'); $('vCells').setAttribute('aria-pressed', 'false'); scheduleRender(); };
 $('vCells').onclick = () => {
   if (!S.mesh) { flash('error', 'Cells view needs a mesh (SetGridSize + SetCellSize, or SetMesh).'); return; }
