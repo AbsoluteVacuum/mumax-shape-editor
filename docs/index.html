@@ -114,10 +114,10 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 #exMenu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink);
   box-shadow: 0 6px 24px rgba(0, 0, 0, .18); max-width: min(420px, 92vw); max-height: 70vh; overflow: auto; }
 #exMenu button { display: grid; grid-template-columns: 1fr; row-gap: 2px; width: 100%; text-align: left; white-space: normal; border-color: transparent; padding: 6px 8px; }
-#exMenu button:has(img) { grid-template-columns: auto 1fr; grid-template-rows: auto 1fr; column-gap: 10px; }
+#exMenu button:has(img, canvas) { grid-template-columns: auto 1fr; grid-template-rows: auto 1fr; column-gap: 10px; }
 #exMenu b, #exMenu small { grid-column: -2; }   /* title above description, next to the preview if there is one */
 #exMenu button:hover, #exMenu button:focus-visible { border-color: var(--accent); }
-#exMenu img { grid-row: span 2; width: 96px; height: 64px; object-fit: contain; background: var(--canvas); border: 1px solid var(--line); border-radius: 3px; }
+#exMenu img, #exMenu canvas { grid-row: span 2; width: 64px; height: 64px; object-fit: contain; background: var(--canvas); border: 1px solid var(--line); border-radius: 3px; }
 #exMenu b { font-weight: 600; }
 #exMenu small { color: var(--muted); }
 #props .add { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px 12px; }
@@ -248,8 +248,9 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 <div id="exMenu" popover role="menu" aria-label="Examples"></div>
 
 <!-- Example scripts: plain text (no JS escaping, so bash ${...} stays as written), listed in this order in the
-     Examples menu. data-title / data-desc label the entry; an optional data-preview="<image URL or data: URI>"
-     adds a thumbnail. The first example is the default script. -->
+     Examples menu. data-title / data-desc label the entry. The thumbnail is rendered from the script itself
+     when the menu is first opened; an optional data-preview="<image URL or data: URI>" replaces it with a fixed
+     image. The first example is the default script. -->
 <script type="text/x-mx3" id="ex-cheese" data-title="Rotating cheese" data-desc="Boolean operations: a square with two holes, rotated">
 // Example: rotating cheese.
 // Edit freely: every Shape line is drawn live.
@@ -1926,7 +1927,35 @@ $('expSvg').onclick = exportSvg;
 $('impSvg').onclick = () => $('file').click();
 $('file').onchange = async e => { const f = e.target.files[0]; if (f) importSvg(await f.text()); e.target.value = ''; };
 $('expPng').onclick = exportPng;
-// Examples menu, built from the <script type="text/x-mx3"> blocks (a data-preview attribute adds a thumbnail)
+// Thumbnail of an example: its geometry as MuMax3 would fill it, rendered with the editor's own evaluator
+// (bash sweep values at index 0, layer 0, cut off at the simulation area), fitted into a size × size canvas.
+// Returns null if the script has no geometry or fails to evaluate.
+function renderPreview(script, size = 128) {
+  const keep = [S.bash, CELL];
+  try {
+    S.bash = bashEnv(script, {});
+    const env = evaluate(parse(script)), m = env.meshFinal;
+    CELL = m ? m.c : [10e-9, 10e-9, 10e-9];
+    const g = env.items.filter(i => i.kind === 'geom').pop(), tops = env.items.filter(i => i.kind === 'var' && !i.used);
+    const geo = g ? g.shape : tops.reduce((a, it) => a ? makeMethod('Add', a, [it.shape]) : it.shape, null);
+    if (!geo) return null;
+    const box = m ? sym(m.N[0] * m.c[0] / 2, m.N[1] * m.c[1] / 2) : finiteBB(bboxOf(geo), sym(100e-9, 100e-9));
+    const w = box.x1 - box.x0, h = box.y1 - box.y0, k = (size - 4) / Math.max(w, h);
+    const W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k)), z = m ? idx2z(m, 0) : 0;
+    const cv = document.createElement('canvas'); cv.width = cv.height = size;
+    const cx = cv.getContext('2d'), im = cx.createImageData(W, H), [r, gg, b] = rgbOf(css('--accent'));
+    for (let j = 0; j < H; j++) {
+      const y = box.y1 - (j + 0.5) / k;
+      for (let i = 0; i < W; i++) if (geo.f(box.x0 + (i + 0.5) / k, y, z)) { const q = (j * W + i) * 4; im.data[q] = r; im.data[q + 1] = gg; im.data[q + 2] = b; im.data[q + 3] = 255; }
+    }
+    const ox = Math.round((size - W) / 2), oy = Math.round((size - H) / 2);
+    cx.putImageData(im, ox, oy);
+    if (m) { cx.strokeStyle = css('--border'); cx.lineWidth = 1; cx.strokeRect(ox - 0.5, oy - 0.5, W + 1, H + 1); }
+    return cv;
+  } catch (e) { return null; }
+  finally { [S.bash, CELL] = keep; }
+}
+// Examples menu, built from the <script type="text/x-mx3"> blocks (thumbnails: data-preview, else renderPreview)
 const EXAMPLES = [...document.querySelectorAll('script[type="text/x-mx3"]')].map(el => ({
   id: el.id, title: el.dataset.title || el.id, desc: el.dataset.desc || '', preview: el.dataset.preview || '',
   script: el.textContent.replace(/^\n/, ''),
@@ -1939,10 +1968,20 @@ function loadExample(ex) { S.sel = []; S.panel = null; setText(ex.script); fit()
     if (ex.preview) { const img = document.createElement('img'); img.src = ex.preview; img.alt = ''; b.append(img); }
     const t = document.createElement('b'), d = document.createElement('small'); t.textContent = ex.title; d.textContent = ex.desc;
     b.append(t, d); b.onclick = () => { menu.hidePopover(); loadExample(ex); };
-    menu.append(b);
+    menu.append(b); ex.btn = b;
   });
+  // rendered on first opening (not at page load), and again after a theme change so the colours match
+  const thumbs = () => {
+    const key = css('--accent') + css('--border');
+    EXAMPLES.forEach(ex => {
+      if (ex.preview || ex.thumbKey === key) return;
+      ex.thumbKey = key; ex.btn.querySelector('canvas')?.remove();
+      const c = renderPreview(ex.script); if (c) { c.setAttribute('aria-hidden', 'true'); ex.btn.prepend(c); }
+    });
+  };
   menu.addEventListener('toggle', e => {   // open below the button, kept inside the window
     if (e.newState !== 'open') return;
+    thumbs();
     const r = btn.getBoundingClientRect();
     menu.style.top = r.bottom + 4 + 'px';
     menu.style.left = Math.max(4, Math.min(r.left, innerWidth - menu.offsetWidth - 4)) + 'px';
