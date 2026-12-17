@@ -1005,8 +1005,27 @@ function showMsgs(env) {
   const ul = $('msgs'); ul.innerHTML = '';
   const add = (cls, text, pos) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; if (pos != null) li.onclick = () => { srcEl.focus(); srcEl.setSelectionRange(pos, pos); }; ul.appendChild(li); };
   env.msgs.forEach(m => add(m.kind, `line ${m.line}: ${m.text}`, m.pos));
+  geomChecks(env, S.prog).forEach(m => add(m.kind, `line ${m.line}: ${m.text}`, m.pos));
   if (!env.items.length) add('info', 'No shapes yet: add one from the bar above, or type e.g.  c := Circle(100e-9)');
   else if (!env.items.some(i => i.kind === 'geom')) add('info', 'No SetGeom(...): Cells view and PNG export use the union of all shapes');
+}
+// Shapes MuMax3 would silently drop: empty, fully outside the simulation area, or never reaching SetGeom.
+function geomChecks(env, prog) {
+  const out = [], box = meshBB(), geom = env.items.filter(i => i.kind === 'geom').pop();
+  const inGeom = new Set(), walk = n => { if (!inGeom.has(n)) { inGeom.add(n); n.k.forEach(walk); } };
+  if (geom) walk(geom.shape);
+  for (const it of env.items) {
+    if (it.kind === 'var' && it.used) continue;            // inner shapes: their user is checked instead
+    const st = prog.stmts[it.idx], at = { line: lineOf(prog.src, st.s), pos: st.s };
+    const name = it.kind === 'var' ? it.label : it.kind === 'geom' ? 'SetGeom' : `DefRegion ${it.label.replace('region ', '')}`;
+    const b = bboxOf(it.shape);
+    if (!b) out.push({ ...at, kind: 'warn', text: `warning: ${name}: the shape is empty` });
+    else if (box && !inter(b, box)) out.push({ ...at, kind: 'warn', text: `warning: ${name}: the shape lies fully outside the simulation area` +
+      (it.kind === 'geom' ? ' (MuMax3 stops with "geometry completely empty")' : it.kind === 'region' ? ', no cell gets this region' : '') });
+    if (geom && it.kind === 'var' && !inGeom.has(it.shape))
+      out.push({ ...at, kind: 'info', text: `${name} is not used in SetGeom(...) or DefRegion(...), so it is not part of the simulation` });
+  }
+  return out;
 }
 const isVisible = it => S.vis[it.label] ?? !it.used;
 function setVisible(its, on) { its.forEach(it => S.vis[it.label] = on); run(); }
