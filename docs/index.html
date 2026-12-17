@@ -154,6 +154,10 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
       <button id="vShapes" aria-pressed="true" title="Exact shapes, sampled per screen pixel">Shapes</button>
       <button id="vCells" aria-pressed="false" title="Cell fill fraction as MuMax3 computes it (needs a mesh)">Cells</button>
     </div>
+    <div class="seg" role="group" aria-label="Periodic images">
+      <button id="tAll" aria-pressed="true" title="Draw the shapes everywhere, as written in the script">All</button>
+      <button id="tPbc" aria-pressed="false" title="As MuMax3 sees it: shapes cut off at the simulation area, plus the nearest periodic images (SetPBC) as faded copies">Clip + PBC</button>
+    </div>
     <button id="fit" title="Fit the view to the mesh or shapes">Fit</button>
     <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
@@ -747,7 +751,7 @@ const layerCv = document.createElement('canvas'), cellCv = document.createElemen
 const S = {                                   // application state
   prog: null, env: null, all: [], items: [], vis: {}, mesh: null, sel: [], panel: null,
   view: { cx: 0, cy: 0, s: 2e9 },            // s = device px per metre
-  mode: 'shapes', layer: 0, z: 0, W: 0, H: 0, R: 1,
+  mode: 'shapes', tiling: 'all', layer: 0, z: 0, W: 0, H: 0, R: 1,
   bash: null, bashSel: {},                    // bash sweep: index variable -> chosen index
   maskCache: new Map(), maskView: '', cellCache: null, dragging: null,
 };
@@ -762,6 +766,19 @@ function itemColor(it) { return it.kind === 'geom' ? css('--accent') : PALETTE[i
 const p2w = (px, py) => [S.view.cx + (px - S.W / 2) / S.view.s, S.view.cy - (py - S.H / 2) / S.view.s];
 const w2p = (x, y) => [S.W / 2 + (x - S.view.cx) * S.view.s, S.H / 2 - (y - S.view.cy) * S.view.s];
 
+// "Clip + PBC" view. MuMax3 evaluates shapes only at cells inside the simulation area; SetPBC does not wrap
+// shapes, it only makes the demag kernel and the exchange see that clipped box repeated. So the view shows the
+// box, plus its nearest periodic images (Moore neighbourhood, along the periodic x / y axes only).
+function pbcTiles() {
+  const m = S.mesh; if (S.tiling !== 'pbc' || !m) return null;
+  const L = [m.N[0] * m.c[0], m.N[1] * m.c[1]], nx = m.pbc[0] > 0 ? 1 : 0, ny = m.pbc[1] > 0 ? 1 : 0, list = [];
+  for (let i = -nx; i <= nx; i++) for (let j = -ny; j <= ny; j++) list.push([i, j]);
+  return { L, nx, ny, list,
+    map: (x, y) => {   // world point -> point inside the box, or null outside the box and its images
+      const i = Math.floor(x / L[0] + 0.5), j = Math.floor(y / L[1] + 0.5);
+      return Math.abs(i) > nx || Math.abs(j) > ny ? null : [x - i * L[0], y - j * L[1]];
+    } };
+}
 function computeMask(f, z, step) {
   const { W, H } = S, m = new Uint8Array(W * H), d = 1 / S.view.s;
   const x0 = S.view.cx + (step / 2 - W / 2) * d, y0 = S.view.cy - (step / 2 - H / 2) * d;
@@ -776,7 +793,8 @@ function computeMask(f, z, step) {
   return m;
 }
 function maskFor(it) {
-  const vk = [S.W, S.H, S.view.cx, S.view.cy, S.view.s, S.z, CELL].join();
+  const T = pbcTiles();
+  const vk = [S.W, S.H, S.view.cx, S.view.cy, S.view.s, S.z, CELL, T ? [S.mesh.N, S.mesh.pbc] : ''].join();
   if (vk !== S.maskView) { S.maskCache.clear(); S.maskView = vk; }
   const k1 = shapeKey(it.shape) + '|1';
   let m = S.maskCache.get(k1);
@@ -786,7 +804,8 @@ function maskFor(it) {
   m = S.maskCache.get(key);
   if (!m) {
     if (S.maskCache.size > 64) S.maskCache.clear();
-    m = computeMask(it.shape.f, S.z, step); S.maskCache.set(key, m);
+    const g = it.shape.f, f = T ? (x, y, z) => { const p = T.map(x, y); return p !== null && g(p[0], p[1], z); } : g;
+    m = computeMask(f, S.z, step); S.maskCache.set(key, m);
   }
   return m;
 }
@@ -818,7 +837,7 @@ function render() {
   });
   layerCv.width = W; layerCv.height = H; layerCv.getContext('2d').putImageData(img, 0, 0);
   g2.drawImage(layerCv, 0, 0);
-  drawGrid(); drawScaleBar();
+  drawTiles(); drawGrid(); drawScaleBar();
 }
 function cellData() {
   const m = S.mesh, n = Number($('smooth').value), geo = geometryShape();
@@ -838,7 +857,21 @@ function drawCells() {
   cx.putImageData(im, 0, 0);
   const [px, py] = w2p(-Nx * m.c[0] / 2, Ny * m.c[1] / 2);
   g2.imageSmoothingEnabled = false;
-  g2.drawImage(cellCv, px, py, Nx * m.c[0] * S.view.s, Ny * m.c[1] * S.view.s);
+  for (const [i, j] of pbcTiles()?.list || [[0, 0]])
+    g2.drawImage(cellCv, px + i * Nx * m.c[0] * S.view.s, py - j * Ny * m.c[1] * S.view.s, Nx * m.c[0] * S.view.s, Ny * m.c[1] * S.view.s);
+}
+// periodic images: faded, with a dashed border
+function drawTiles() {
+  const T = pbcTiles(); if (!T || T.list.length < 2) return;
+  const [Lx, Ly] = T.L, w = Lx * S.view.s, h = Ly * S.view.s;
+  g2.save(); g2.fillStyle = css('--canvas'); g2.strokeStyle = css('--border'); g2.lineWidth = S.R; g2.setLineDash([6 * S.R, 4 * S.R]);
+  for (const [i, j] of T.list) {
+    if (!i && !j) continue;
+    const [x0, y0] = w2p(i * Lx - Lx / 2, j * Ly + Ly / 2);
+    g2.globalAlpha = 0.5; g2.fillRect(x0, y0, w, h);
+    g2.globalAlpha = 1; g2.strokeRect(x0, y0, w, h);
+  }
+  g2.restore();
 }
 function gridSpec() {
   const m = S.mesh;
@@ -950,7 +983,9 @@ function contentBB() {
   return meshBB() || finiteBB(S.items.reduce((r, it) => union(r, bboxOf(it.shape)), null), view);
 }
 function fit() {
-  const b = contentBB(), w = Math.max(b.x1 - b.x0, 1e-9), h = Math.max(b.y1 - b.y0, 1e-9);
+  let b = contentBB();
+  const T = pbcTiles(); if (T) b = { x0: b.x0 - T.nx * T.L[0], x1: b.x1 + T.nx * T.L[0], y0: b.y0 - T.ny * T.L[1], y1: b.y1 + T.ny * T.L[1] };
+  const w = Math.max(b.x1 - b.x0, 1e-9), h = Math.max(b.y1 - b.y0, 1e-9);
   S.view.cx = (b.x0 + b.x1) / 2; S.view.cy = (b.y0 + b.y1) / 2;
   S.view.s = Math.min(S.W / w, S.H / h) * 0.9;
   scheduleRender(); hud();
@@ -1124,7 +1159,8 @@ function deepest(n, x, y, z, M, rootIdx) {
   return r || best;
 }
 function pickAt(px, py, alt) {
-  const [x, y] = p2w(px, py);
+  let [x, y] = p2w(px, py);
+  const T = pbcTiles(); if (T) { const p = T.map(x, y); if (!p) return null; [x, y] = p; }   // clicks on an image pick the original
   for (let i = S.items.length - 1; i >= 0; i--) {
     const it = S.items[i];
     if (!it.shape.f(x, y, S.z)) continue;
@@ -1675,6 +1711,13 @@ $('vCells').onclick = () => {
   if (!S.mesh) { flash('error', 'Cells view needs a mesh (SetGridSize + SetCellSize, or SetMesh).'); return; }
   S.mode = 'cells'; $('vCells').setAttribute('aria-pressed', 'true'); $('vShapes').setAttribute('aria-pressed', 'false'); scheduleRender();
 };
+function setTiling(t) {
+  if (t === 'pbc' && !S.mesh) { flash('error', 'Clip + PBC view needs a mesh (SetGridSize + SetCellSize, or SetMesh).'); return; }
+  S.tiling = t; $('tAll').setAttribute('aria-pressed', t === 'all'); $('tPbc').setAttribute('aria-pressed', t === 'pbc');
+  if (t === 'pbc' && S.mesh.pbc.some((v, i) => i < 2 && v > 0)) fit(); else scheduleRender();
+}
+$('tAll').onclick = () => setTiling('all');
+$('tPbc').onclick = () => setTiling('pbc');
 $('layer').oninput = () => run();
 $('smooth').onchange = () => scheduleRender();
 $('expSvg').onclick = exportSvg;
