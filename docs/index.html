@@ -124,7 +124,13 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 #legend button { font: 12px var(--font-code); display: inline-flex; align-items: center; gap: 5px; }
 #legend .chip { display: inline-flex; align-items: center; gap: 2px; }
 #legend .chip.off button { opacity: .55; }
-#legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+#legend input.sw { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: none; cursor: pointer; }
+#legend input.sw::-webkit-color-swatch-wrapper { padding: 1px; }
+#legend input.sw::-webkit-color-swatch { border: 0; border-radius: 2px; }
+#legend input.sw::-moz-color-swatch { border: 0; border-radius: 2px; }
+#legend .chip.off input.sw { opacity: .55; }
+#legend .rlbl { font: 12px var(--font-code); }
+#legend .lbl { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; align-self: center; }
 #legend button.on { border-color: var(--sel); box-shadow: 0 0 0 1px var(--sel) inset; }
 .hint { padding: 4px 12px 6px; color: var(--muted); font-size: 11.5px; background: var(--panel); }
 
@@ -153,6 +159,10 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
     <div class="seg" role="group" aria-label="View">
       <button id="vShapes" aria-pressed="true" title="Exact shapes, sampled per screen pixel">Shapes</button>
       <button id="vCells" aria-pressed="false" title="Cell fill fraction as MuMax3 computes it (needs a mesh)">Cells</button>
+    </div>
+    <div class="seg" role="group" aria-label="Colour by">
+      <button id="cShape" aria-pressed="true" title="Each shape in its own colour">By shape</button>
+      <button id="cRegion" aria-pressed="false" title="Colour the geometry by region as MuMax3 assigns it (a later DefRegion wins; Cells view uses the cell centre, like MuMax3)">By region</button>
     </div>
     <div class="seg" role="group" aria-label="Periodic images">
       <button id="tAll" aria-pressed="true" title="Draw the shapes everywhere, as written in the script">All</button>
@@ -714,7 +724,7 @@ function evaluate(prog) {
         if (!isShape(v[ai])) throw new Error(`${n.fn.name}: argument ${ai + 1} must be a Shape`);
         const argN = n.args[ai];
         const target = argN.k === 'id' ? env.vars[lc(argN.name)].stmt.idx : st.idx;
-        env.items.push({ kind: isGeom ? 'geom' : 'region', idx: st.idx, target, shape: v[ai], label: isGeom ? 'SetGeom' : `region ${v[0]}` });
+        env.items.push({ kind: isGeom ? 'geom' : 'region', idx: st.idx, target, shape: v[ai], label: isGeom ? 'SetGeom' : `region ${v[0]}`, region: isGeom ? null : v[0] });
         return;
       }
     }
@@ -751,18 +761,34 @@ const layerCv = document.createElement('canvas'), cellCv = document.createElemen
 const S = {                                   // application state
   prog: null, env: null, all: [], items: [], vis: {}, mesh: null, sel: [], panel: null,
   view: { cx: 0, cy: 0, s: 2e9 },            // s = device px per metre
-  mode: 'shapes', tiling: 'all', layer: 0, z: 0, W: 0, H: 0, R: 1,
+  mode: 'shapes', tiling: 'all', colorBy: 'shape', colors: {}, layer: 0, z: 0, W: 0, H: 0, R: 1,
   bash: null, bashSel: {},                    // bash sweep: index variable -> chosen index
   maskCache: new Map(), maskView: '', cellCache: null, dragging: null,
 };
-const PALETTE = ['#d9822b', '#2f9e77', '#8e5bd6', '#c2416b', '#5b8c2a', '#2b8fb3', '#b0892a'];
+// Colour-blind-safe palettes, assigned in a fixed order; any colour can be overridden from the legend swatches.
+// Shapes: Paul Tol "bright" in definition order (its yellow left out: SetGeom uses the accent colour).
+// Regions: Okabe-Ito by region number, region 0 (the default region) neutral grey.
+const SHAPE_PAL = ['#4477AA', '#EE6677', '#228833', '#66CCEE', '#AA3377', '#BBBBBB'];
+const REGION_PAL = ['#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2', '#D55E00', '#CC79A7'];
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 function rgbOf(col) {
   const c = document.createElement('canvas').getContext('2d'); c.fillStyle = col; const v = c.fillStyle;
   if (v[0] === '#') return [1, 3, 5].map(i => parseInt(v.slice(i, i + 2), 16));
   return v.match(/[\d.]+/g).slice(0, 3).map(Number);
 }
-function itemColor(it) { return it.kind === 'geom' ? css('--accent') : PALETTE[it.ci % PALETTE.length]; }
+const hex = col => '#' + rgbOf(col).map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+const regionColor = id => S.colors['region:' + id] || (id === 0 ? '#999999' : REGION_PAL[(Math.abs(Math.round(id)) - 1) % REGION_PAL.length]);
+const colorKey = it => S.colorBy === 'region' && it.kind === 'region' ? 'region:' + it.region : 'shape:' + lc(it.label);
+function itemColor(it) {
+  if (S.colorBy === 'region' && it.kind === 'region') return regionColor(it.region);
+  return S.colors[colorKey(it)] || (it.kind === 'geom' ? css('--accent') : SHAPE_PAL[it.ci % SHAPE_PAL.length]);
+}
+const regionItems = () => S.all.filter(i => i.kind === 'region');
+// Geometry as MuMax3 has it for regions: the last SetGeom, else the whole simulation area (MuMax3 default)
+function magnetShape() {
+  const g = S.all.filter(i => i.kind === 'geom').pop(), m = S.mesh;
+  return g ? g.shape : m ? makePrim('Rect', [m.N[0] * m.c[0], m.N[1] * m.c[1]]) : null;
+}
 const p2w = (px, py) => [S.view.cx + (px - S.W / 2) / S.view.s, S.view.cy - (py - S.H / 2) / S.view.s];
 const w2p = (x, y) => [S.W / 2 + (x - S.view.cx) * S.view.s, S.H / 2 - (y - S.view.cy) * S.view.s];
 
@@ -818,9 +844,10 @@ function render() {
   const cells = S.mode === 'cells' && S.mesh;
   if (cells) drawCells();
   // item layer: translucent fills (shapes view) or outlines only (cells view), selection outlined
-  const img = g2.createImageData(W, H), d = img.data, selCol = rgbOf(css('--sel'));
+  const img = g2.createImageData(W, H), d = img.data, selCol = rgbOf(css('--sel')), byRegion = S.colorBy === 'region';
+  if (byRegion && !cells) drawRegionMap(d);
   S.items.forEach((it, i) => {
-    const m = maskFor(it), [r, g, b] = rgbOf(itemColor(it)), sel = S.sel.includes(it.idx), outline = cells || it.used;
+    const m = maskFor(it), [r, g, b] = rgbOf(itemColor(it)), sel = S.sel.includes(it.idx), outline = cells || it.used || byRegion;
     const oc = sel ? selCol : [r, g, b], alpha = it.kind === 'geom' ? 0.62 : 0.48;
     for (let p = 0; p < m.length; p++) {
       if (!m[p]) continue;
@@ -839,19 +866,45 @@ function render() {
   g2.drawImage(layerCv, 0, 0);
   drawTiles(); drawGrid(); drawScaleBar();
 }
+// Region of every screen pixel inside the geometry (the last DefRegion containing it, else 0), edges drawn solid
+function drawRegionMap(d) {
+  const geo = magnetShape(); if (!geo) return;
+  const regs = regionItems(), gm = maskFor({ shape: geo }), rm = regs.map(maskFor), W = S.W, id = new Int16Array(gm.length).fill(-1), cols = {};
+  for (let p = 0; p < gm.length; p++) {
+    if (!gm[p]) continue;
+    let r = 0; for (let k = rm.length - 1; k >= 0; k--) if (rm[k][p]) { r = regs[k].region; break; }
+    id[p] = r;
+  }
+  for (let p = 0; p < id.length; p++) {
+    const v = id[p]; if (v < 0) continue;
+    const c = cols[v] || (cols[v] = rgbOf(regionColor(v))), x = p % W, q = p * 4;
+    const edge = x === 0 || x === W - 1 || id[p - 1] !== v || id[p + 1] !== v || id[p - W] !== v || id[p + W] !== v;
+    d[q] = c[0]; d[q + 1] = c[1]; d[q + 2] = c[2]; d[q + 3] = edge ? 255 : 150;
+  }
+}
+// Region per cell of the layer, at the cell centre (MuMax3 regions.render); a later DefRegion wins
+function regionCells(regs, m, k) {
+  const [Nx, Ny] = m.N, [cx, cy] = m.c, z = idx2z(m, k), out = new Uint8Array(Nx * Ny);
+  for (let iy = 0; iy < Ny; iy++) for (let ix = 0; ix < Nx; ix++) {
+    const x = cx * (ix - 0.5 * (Nx - 1)), y = cy * (iy - 0.5 * (Ny - 1));
+    for (let r = regs.length - 1; r >= 0; r--) if (regs[r].shape.f(x, y, z)) { out[iy * Nx + ix] = regs[r].region; break; }
+  }
+  return out;
+}
 function cellData() {
-  const m = S.mesh, n = Number($('smooth').value), geo = geometryShape();
-  const key = [m.N, m.c, n, S.layer, geo ? shapeKey(geo) : ''].join('|');
+  const regs = S.colorBy === 'region' ? regionItems() : null, m = S.mesh, n = Number($('smooth').value), geo = regs ? magnetShape() : geometryShape();
+  const key = [m.N, m.c, n, S.layer, geo ? shapeKey(geo) : '', regs ? regs.map(r => r.region + ':' + shapeKey(r.shape)).join(';') : '-'].join('|');
   if (S.cellCache && S.cellCache.key === key) return S.cellCache;
   const fr = geo ? fillFractions(geo.f, m, S.layer, n) : new Float32Array(m.N[0] * m.N[1]);
-  return (S.cellCache = { key, fr });
+  return (S.cellCache = { key, fr, reg: regs && regionCells(regs, m, S.layer) });
 }
 function drawCells() {
-  const m = S.mesh, [Nx, Ny] = m.N, { fr } = cellData(), [r, g, b] = rgbOf(css('--accent'));
+  const m = S.mesh, [Nx, Ny] = m.N, { fr, reg } = cellData(), acc = rgbOf(css('--accent')), cols = {};
   cellCv.width = Nx; cellCv.height = Ny;
   const cx = cellCv.getContext('2d'), im = cx.createImageData(Nx, Ny);
   for (let row = 0; row < Ny; row++) for (let ix = 0; ix < Nx; ix++) {
-    const f = fr[(Ny - 1 - row) * Nx + ix], q = (row * Nx + ix) * 4;
+    const c = (Ny - 1 - row) * Nx + ix, f = fr[c], q = (row * Nx + ix) * 4;
+    const [r, g, b] = reg ? cols[reg[c]] || (cols[reg[c]] = rgbOf(regionColor(reg[c]))) : acc;
     im.data[q] = r; im.data[q + 1] = g; im.data[q + 2] = b; im.data[q + 3] = Math.round(f * 230);
   }
   cx.putImageData(im, 0, 0);
@@ -1074,17 +1127,35 @@ function buildLegend() {
     t.onclick = () => setVisible(inner, !any);
     L.appendChild(t);
   }
+  // colour swatch: click to pick, right-click to go back to the automatic colour
+  const swatch = (col, key, what) => {
+    const c = document.createElement('input'); c.type = 'color'; c.className = 'sw'; c.value = hex(col);
+    c.title = `Colour of ${what} (right-click: automatic colour)`; c.setAttribute('aria-label', c.title);
+    c.oninput = () => { S.colors[key] = c.value; scheduleRender(); };
+    c.onchange = () => buildLegend();
+    c.oncontextmenu = e => { e.preventDefault(); delete S.colors[key]; buildLegend(); scheduleRender(); };
+    return c;
+  };
+  if (S.colorBy === 'region' && magnetShape()) {
+    const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Regions'; L.appendChild(lbl);
+    [...new Set([0, ...regionItems().map(r => r.region)])].sort((a, b) => a - b).forEach(id => {
+      const chip = document.createElement('span'), t = document.createElement('span');
+      chip.className = 'chip'; t.className = 'rlbl'; t.textContent = String(id);
+      chip.append(swatch(regionColor(id), 'region:' + id, `region ${id}`), t); L.appendChild(chip);
+    });
+    const sh = document.createElement('span'); sh.className = 'lbl'; sh.textContent = 'Shapes'; L.appendChild(sh);
+  }
   S.all.forEach(it => {
     const vis = isVisible(it), chip = document.createElement('span'), cb = document.createElement('input'), b = document.createElement('button');
     chip.className = 'chip' + (vis ? '' : ' off');
     cb.type = 'checkbox'; cb.checked = vis; cb.title = 'Show / hide'; cb.setAttribute('aria-label', 'Show ' + it.label);
     cb.onchange = () => setVisible([it], cb.checked);
-    b.innerHTML = `<i style="background:${itemColor(it)}${it.used ? ';opacity:.5' : ''}"></i>`; b.append(it.label);
+    b.append(it.label);
     b.className = S.sel.includes(it.idx) ? 'on' : '';
     b.title = (it.used ? 'Used inside another shape. ' : '') + 'Click to select, Shift+click to add, double-click to edit';
     b.onclick = e => { if (!vis) { S.vis[it.label] = true; run(); } selectItem(it.idx, e.shiftKey); };
     b.ondblclick = () => openPanel(it.target);
-    chip.append(cb, b); L.appendChild(chip);
+    chip.append(cb, swatch(itemColor(it), colorKey(it), it.label), b); L.appendChild(chip);
   });
 }
 function selectItem(idx, add) {
@@ -1716,6 +1787,12 @@ function setTiling(t) {
   S.tiling = t; $('tAll').setAttribute('aria-pressed', t === 'all'); $('tPbc').setAttribute('aria-pressed', t === 'pbc');
   if (t === 'pbc' && S.mesh.pbc.some((v, i) => i < 2 && v > 0)) fit(); else scheduleRender();
 }
+function setColorBy(c) {
+  S.colorBy = c; $('cShape').setAttribute('aria-pressed', c === 'shape'); $('cRegion').setAttribute('aria-pressed', c === 'region');
+  buildLegend(); scheduleRender();
+}
+$('cShape').onclick = () => setColorBy('shape');
+$('cRegion').onclick = () => setColorBy('region');
 $('tAll').onclick = () => setTiling('all');
 $('tPbc').onclick = () => setTiling('pbc');
 $('layer').oninput = () => run();
