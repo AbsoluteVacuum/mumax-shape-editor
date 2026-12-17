@@ -884,10 +884,12 @@ const S = {                                   // application state
 const SHAPE_PAL = ['#4477AA', '#EE6677', '#228833', '#66CCEE', '#AA3377', '#BBBBBB'];
 const REGION_PAL = ['#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2', '#D55E00', '#CC79A7'];
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-function rgbOf(col) {
-  const c = document.createElement('canvas').getContext('2d'); c.fillStyle = col; const v = c.fillStyle;
-  if (v[0] === '#') return [1, 3, 5].map(i => parseInt(v.slice(i, i + 2), 16));
-  return v.match(/[\d.]+/g).slice(0, 3).map(Number);
+const RGB = new Map(), rgbCtx = document.createElement('canvas').getContext('2d');
+function rgbOf(col) {   // any CSS colour -> [r, g, b], parsed by the canvas once per colour
+  let v = RGB.get(col); if (v) return v;
+  rgbCtx.fillStyle = '#000'; rgbCtx.fillStyle = col; const c = rgbCtx.fillStyle;
+  v = c[0] === '#' ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)) : c.match(/[\d.]+/g).slice(0, 3).map(Number);
+  RGB.set(col, v); return v;
 }
 const hex = col => '#' + rgbOf(col).map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 const regionColor = id => S.colors['region:' + id] || (id === 0 ? '#999999' : REGION_PAL[(Math.abs(Math.round(id)) - 1) % REGION_PAL.length]);
@@ -897,11 +899,6 @@ function itemColor(it) {
   return S.colors[colorKey(it)] || (it.kind === 'geom' ? css('--accent') : SHAPE_PAL[it.ci % SHAPE_PAL.length]);
 }
 const regionItems = () => S.all.filter(i => i.kind === 'region');
-// Geometry as MuMax3 has it for regions: the last SetGeom, else the whole simulation area (MuMax3 default)
-function magnetShape() {
-  const g = S.all.filter(i => i.kind === 'geom').pop(), m = S.mesh;
-  return g ? g.shape : m ? makePrim('Rect', [m.N[0] * m.c[0], m.N[1] * m.c[1]]) : null;
-}
 const p2w = (px, py) => [S.view.cx + (px - S.W / 2) / S.view.s, S.view.cy - (py - S.H / 2) / S.view.s];
 const w2p = (x, y) => [S.W / 2 + (x - S.view.cx) * S.view.s, S.H / 2 - (y - S.view.cy) * S.view.s];
 
@@ -918,17 +915,26 @@ function pbcTiles() {
       return Math.abs(i) > nx || Math.abs(j) > ny ? null : [x - i * L[0], y - j * L[1]];
     } };
 }
-function computeMask(f, z, step) {
+function computeMask(f, z, step, bb) {
   const { W, H } = S, m = new Uint8Array(W * H), d = 1 / S.view.s;
   const x0 = S.view.cx + (step / 2 - W / 2) * d, y0 = S.view.cy - (step / 2 - H / 2) * d;
-  for (let j = 0; j < H; j += step) {
+  // only the pixels inside the shape's bounding box (bboxOf is conservative: ALL when unknown)
+  let i0 = 0, i1 = W, j0 = 0, j1 = H;
+  if (bb) {
+    const [ax, ay] = w2p(bb.x0, bb.y1), [bx, by] = w2p(bb.x1, bb.y0);
+    const cl = (v, n) => Math.max(0, Math.min(n, v));
+    i0 = Math.floor(cl(ax - step, W) / step) * step; i1 = cl(Math.ceil(bx + step), W);
+    j0 = Math.floor(cl(ay - step, H) / step) * step; j1 = cl(Math.ceil(by + step), H);
+  }
+  for (let j = j0; j < j1; j += step) {
     const y = y0 - j * d;
-    for (let i = 0; i < W; i += step) {
+    for (let i = i0; i < i1; i += step) {
       if (!f(x0 + i * d, y, z)) continue;
       if (step === 1) { m[j * W + i] = 1; continue; }
       for (let jj = j; jj < Math.min(j + step, H); jj++) m.fill(1, jj * W + i, jj * W + Math.min(i + step, W));
     }
   }
+  m.box = [i0, Math.min(W, i1 + step), j0, Math.min(H, j1 + step)];   // pixels that can be set, for render()
   return m;
 }
 function maskFor(it) {
@@ -938,13 +944,13 @@ function maskFor(it) {
   const k1 = shapeKey(it.shape) + '|1';
   let m = S.maskCache.get(k1);
   if (m) return m;
-  const step = S.dragging && S.dragging.moved ? Math.ceil(2 * S.R) : 1;   // coarse while dragging
+  const step = (S.dragging && S.dragging.moved) || S.wheeling ? Math.ceil(2 * S.R) : 1;   // coarse while dragging a shape or zooming
   const key = shapeKey(it.shape) + '|' + step;
   m = S.maskCache.get(key);
   if (!m) {
     if (S.maskCache.size > 64) S.maskCache.clear();
     const g = it.shape.f, f = T ? (x, y, z) => { const p = T.map(x, y); return p !== null && g(p[0], p[1], z); } : g;
-    m = computeMask(f, S.z, step); S.maskCache.set(key, m);
+    m = computeMask(f, S.z, step, T ? null : bboxOf(it.shape)); S.maskCache.set(key, m);
   }
   return m;
 }
@@ -954,34 +960,46 @@ function scheduleRender() { if (!rafPending) { rafPending = true; requestAnimati
 function render() {
   const { W, H } = S; if (!W || !H) return;
   g2.fillStyle = css('--canvas'); g2.fillRect(0, 0, W, H);
-  const cells = S.mode === 'cells' && S.mesh;
+  const cells = S.mode === 'cells' && S.mesh, d = S.dragging;
   if (cells) drawCells();
-  // item layer: translucent fills (shapes view) or outlines only (cells view), selection outlined
-  const img = g2.createImageData(W, H), d = img.data, selCol = rgbOf(css('--sel')), byRegion = S.colorBy === 'region';
+  if (d && d.kind === 'pan' && d.moved && layerCv.width === W && layerCv.height === H)
+    // panning: slide the shapes picture from the start of the pan (edges that come into view stay empty); full redraw on release
+    g2.drawImage(layerCv, Math.round((d.cx - S.view.cx) * S.view.s), Math.round((S.view.cy - d.cy) * S.view.s));
+  else { buildLayer(cells); g2.drawImage(layerCv, 0, 0); }
+  drawTiles(); drawGrid(); drawScaleBar();
+}
+// Shapes picture: translucent fills (shapes view) or outlines only (cells / region view), selection outlined.
+// Pixels are written as packed RGBA words (little-endian, as on every browser platform); blending is only done
+// where a pixel is already covered, and only inside each mask's bounding box.
+const pack = (r, g, b, a) => (a << 24 | b << 16 | g << 8 | r) >>> 0;
+function buildLayer(cells) {
+  const { W, H } = S;
+  if (!S.img || S.img.width !== W || S.img.height !== H) S.img = new ImageData(W, H);
+  const d = S.img.data, d32 = new Uint32Array(d.buffer), selCol = rgbOf(css('--sel')), byRegion = S.colorBy === 'region';
+  d32.fill(0);
   if (byRegion && !cells) drawRegionMap(d);
-  S.items.forEach((it, i) => {
-    const m = maskFor(it), [r, g, b] = rgbOf(itemColor(it)), sel = S.sel.includes(it.idx), outline = cells || it.used || byRegion;
-    const oc = sel ? selCol : [r, g, b], alpha = it.kind === 'geom' ? 0.62 : 0.48;
-    for (let p = 0; p < m.length; p++) {
+  S.items.forEach(it => {
+    const m = maskFor(it), [r, g, b] = rgbOf(itemColor(it)), sel = S.sel.includes(it.idx), fill = sel || !(cells || it.used || byRegion);
+    const oc = sel ? selCol : [r, g, b], edgeC = pack(oc[0], oc[1], oc[2], 255);
+    const a = cells ? 0.15 : it.kind === 'geom' ? 0.62 : 0.48, fillC = pack(r, g, b, Math.round(a * 255)), [i0, i1, j0, j1] = m.box;
+    for (let j = j0; j < j1; j++) for (let p = j * W + i0, pe = j * W + i1, x = i0; p < pe; p++, x++) {
       if (!m[p]) continue;
-      const x = p % W, edge = x === 0 || x === W - 1 || !m[p - 1] || !m[p + 1] || !m[p - W] || !m[p + W];
-      const q = p * 4;
-      if (edge) { d[q] = oc[0]; d[q + 1] = oc[1]; d[q + 2] = oc[2]; d[q + 3] = 255; continue; }
-      if (outline && !sel) continue;
-      const a0 = d[q + 3] / 255, a = cells ? 0.15 : alpha, ao = a + a0 * (1 - a);
+      if (x === 0 || x === W - 1 || !m[p - 1] || !m[p + 1] || !m[p - W] || !m[p + W]) { d32[p] = edgeC; continue; }
+      if (!fill) continue;
+      if (!d32[p]) { d32[p] = fillC; continue; }   // nothing underneath: no blending needed
+      const q = p * 4, a0 = d[q + 3] / 255, ao = a + a0 * (1 - a);
       d[q] = (r * a + d[q] * a0 * (1 - a)) / ao; d[q + 1] = (g * a + d[q + 1] * a0 * (1 - a)) / ao; d[q + 2] = (b * a + d[q + 2] * a0 * (1 - a)) / ao; d[q + 3] = ao * 255;
     }
     if (sel && S.R > 1.2) { // thicken selection outline on hi-dpi
-      for (let p = W; p < m.length - W; p++) if (!m[p] && (m[p - 1] || m[p + 1] || m[p - W] || m[p + W])) { const q = p * 4; d[q] = oc[0]; d[q + 1] = oc[1]; d[q + 2] = oc[2]; d[q + 3] = 255; }
+      for (let j = Math.max(1, j0 - 1); j < Math.min(H - 1, j1 + 1); j++) for (let p = j * W + Math.max(0, i0 - 1), pe = j * W + Math.min(W, i1 + 1); p < pe; p++)
+        if (!m[p] && (m[p - 1] || m[p + 1] || m[p - W] || m[p + W])) d32[p] = edgeC;
     }
   });
-  layerCv.width = W; layerCv.height = H; layerCv.getContext('2d').putImageData(img, 0, 0);
-  g2.drawImage(layerCv, 0, 0);
-  drawTiles(); drawGrid(); drawScaleBar();
+  layerCv.width = W; layerCv.height = H; layerCv.getContext('2d').putImageData(S.img, 0, 0);
 }
 // Region of every screen pixel inside the geometry (the last DefRegion containing it, else 0), edges drawn solid
 function drawRegionMap(d) {
-  const geo = magnetShape(); if (!geo) return;
+  const geo = geometryShape('box'); if (!geo) return;
   const regs = regionItems(), gm = maskFor({ shape: geo }), rm = regs.map(maskFor), W = S.W, id = new Int16Array(gm.length).fill(-1), cols = {};
   for (let p = 0; p < gm.length; p++) {
     if (!gm[p]) continue;
@@ -1005,7 +1023,7 @@ function regionCells(regs, m, k) {
   return out;
 }
 function cellData() {
-  const regs = S.colorBy === 'region' ? regionItems() : null, m = S.mesh, n = Number($('smooth').value), geo = regs ? magnetShape() : geometryShape();
+  const regs = S.colorBy === 'region' ? regionItems() : null, m = S.mesh, n = Number($('smooth').value), geo = regs ? geometryShape('box') : geometryShape();
   const key = [m.N, m.c, n, S.layer, geo ? shapeKey(geo) : '', regs ? regs.map(r => r.region + ':' + shapeKey(r.shape)).join(';') : '-'].join('|');
   if (S.cellCache && S.cellCache.key === key) return S.cellCache;
   const fr = geo ? fillFractions(geo.f, m, S.layer, n) : new Float32Array(m.N[0] * m.N[1]);
@@ -1262,7 +1280,7 @@ function buildLegend() {
     c.oncontextmenu = e => { e.preventDefault(); delete S.colors[key]; buildLegend(); scheduleRender(); scheduleSave(); };
     return c;
   };
-  if (S.colorBy === 'region' && magnetShape()) {
+  if (S.colorBy === 'region' && geometryShape('box')) {
     const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Regions'; L.appendChild(lbl);
     [...new Set([0, ...regionItems().map(r => r.region)])].sort((a, b) => a - b).forEach(id => {
       const chip = document.createElement('span'), t = document.createElement('span');
@@ -1454,7 +1472,7 @@ cv.addEventListener('pointerdown', e => {
 cv.addEventListener('pointermove', e => {
   const px = e.offsetX * S.R, py = e.offsetY * S.R; hud(px, py);
   const d = S.dragging; if (!d) return;
-  if (d.kind === 'pan') { S.view.cx = d.cx - (px - d.px) / S.view.s; S.view.cy = d.cy + (py - d.py) / S.view.s; scheduleRender(); return; }
+  if (d.kind === 'pan') { d.moved = true; S.view.cx = d.cx - (px - d.px) / S.view.s; S.view.cy = d.cy + (py - d.py) / S.view.s; scheduleRender(); return; }
   const [x, y] = p2w(px, py);
   let tx = d.org[0] + x - d.start[0], ty = d.org[1] + y - d.start[1];
   if (!e.shiftKey) { const { o, h } = snapStep(); tx = snap(tx, o[0], h[0]); ty = snap(ty, o[1], h[1]); }
@@ -1471,6 +1489,7 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerup', () => {
   const d = S.dragging; S.dragging = null;
   if (d && d.kind === 'move' && d.moved) { pushHist(srcEl.value); S.maskCache.clear(); scheduleRender(); }
+  if (d && d.kind === 'pan' && d.moved) scheduleRender();   // full redraw after sliding
 });
 cv.addEventListener('pointerleave', () => hud());
 cv.addEventListener('dblclick', e => { const hit = pickAt(e.offsetX * S.R, e.offsetY * S.R, e.altKey); if (hit) openPanel(hit.target); });
@@ -1478,6 +1497,8 @@ cv.addEventListener('wheel', e => {
   e.preventDefault();
   const px = e.offsetX * S.R, py = e.offsetY * S.R, [x, y] = p2w(px, py), f = Math.exp(-e.deltaY * 0.0015);
   S.view.s *= f; S.view.cx = x - (px - S.W / 2) / S.view.s; S.view.cy = y + (py - S.H / 2) / S.view.s;
+  // coarse while the wheel turns, sharp 150 ms after the last step
+  S.wheeling = true; clearTimeout(S.wheelT); S.wheelT = setTimeout(() => { S.wheeling = false; scheduleRender(); }, 150);
   scheduleRender(); hud(px, py);
 }, { passive: false });
 
@@ -1824,11 +1845,13 @@ function fillFractions(s, mesh, k, N) {
   }
   return out;
 }
-function geometryShape() {
-  const g = S.all.filter(i => i.kind === 'geom').pop();
+// The last SetGeom shape. Without one: 'union' of the top-level shapes (Cells view, PNG export, previews),
+// or 'box', the whole simulation area as MuMax3 has it (regions).
+function geometryShape(fallback = 'union', items = S.all, m = S.mesh) {
+  const g = items.filter(i => i.kind === 'geom').pop();
   if (g) return g.shape;
-  const vars = S.all.filter(i => i.kind === 'var' && !i.used);
-  return vars.reduce((acc, it) => acc ? makeMethod('Add', acc, [it.shape]) : it.shape, null);
+  if (fallback === 'box') return m ? makePrim('Rect', [m.N[0] * m.c[0], m.N[1] * m.c[1]]) : null;
+  return items.filter(i => i.kind === 'var' && !i.used).reduce((acc, it) => acc ? makeMethod('Add', acc, [it.shape]) : it.shape, null);
 }
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(buf) { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) c = CRC[(c ^ buf[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
@@ -1936,9 +1959,7 @@ function renderPreview(script, size = 128) {
     S.bash = bashEnv(script, {});
     const env = evaluate(parse(script)), m = env.meshFinal;
     CELL = m ? m.c : [10e-9, 10e-9, 10e-9];
-    const g = env.items.filter(i => i.kind === 'geom').pop(), tops = env.items.filter(i => i.kind === 'var' && !i.used);
-    const geo = g ? g.shape : tops.reduce((a, it) => a ? makeMethod('Add', a, [it.shape]) : it.shape, null);
-    if (!geo) return null;
+    const geo = geometryShape('union', env.items, m); if (!geo) return null;
     const box = m ? sym(m.N[0] * m.c[0] / 2, m.N[1] * m.c[1] / 2) : finiteBB(bboxOf(geo), sym(100e-9, 100e-9));
     const w = box.x1 - box.x0, h = box.y1 - box.y0, k = (size - 4) / Math.max(w, h);
     const W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k)), z = m ? idx2z(m, 0) : 0;
