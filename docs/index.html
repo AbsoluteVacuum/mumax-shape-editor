@@ -192,6 +192,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
     <button id="expPng" class="primary">Export</button>
   </div>
   <div class="cluster">
+    <button id="resetPanes" title="Restore the default sizes of the script, messages and canvas panes (or double-click a separator)">Reset panes</button>
     <a id="repo" href="https://github.com/AbsoluteVacuum/mumax-shape-editor" target="_blank" rel="noopener" title="Source code, documentation and issues on GitHub">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
       <span>Source</span>
@@ -205,7 +206,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 
 <main>
   <section class="side">
-    <div class="panehead"><span>mx3 script</span><button id="copy">Copy</button></div>
+    <div class="panehead"><span>mx3 script</span><span class="cluster"><button id="example" title="Replace the script with the example (undo brings yours back)">Example</button><button id="copy">Copy</button></span></div>
     <textarea id="src" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="mx3 script"></textarea>
     <div class="split h" role="separator" aria-orientation="horizontal" title="Drag to resize"></div>
     <ul id="msgs" aria-live="polite"></ul>
@@ -1068,8 +1069,19 @@ function run() {
   showMsgs(env);
   buildLegend(); updateButtons();
   if (!S.fromPanel) buildPanel();
-  scheduleRender(); hud();
+  scheduleRender(); hud(); scheduleSave();
 }
+// Autosave: script, custom colours and view settings, in this browser only (localStorage)
+const SAVE_KEY = 'mx3-autosave';
+const uiState = () => ({ layer: $('layer').value, mode: S.mode, colorBy: S.colorBy, tiling: S.tiling, drag: $('dragOn').checked,
+  smooth: $('smooth').value, polarity: $('polarity').value, bitmap: $('bitmap').checked, vis: S.vis, view: S.W ? S.view : S.savedView || null });
+function autosave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ script: srcEl.value, colors: S.colors, ui: uiState() })); } catch (e) {} }
+// edits save 1 s after the last change (one write per burst of typing or dragging, not one per frame)
+let saveT = 0;
+function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(autosave, 1000); }
+// view settings that do not re-run the script (zoom, pan, switches) are saved when the page is left or hidden
+addEventListener('pagehide', () => { clearTimeout(saveT); autosave(); });   // also flushes a pending save
+document.addEventListener('visibilitychange', () => { if (document.hidden) autosave(); });
 function buildBashBar() {
   const bar = $('bashbar'), B = S.bash; bar.hidden = !B.rows.length;
   bar.innerHTML = '<span class="cluster"><span class="lbl">Sweep</span></span>' + B.rows.map(r =>
@@ -1098,6 +1110,8 @@ function showMsgs(env) {
   else if (!env.items.some(i => i.kind === 'geom')) add('info', 'No SetGeom(...): Cells view and PNG export use the union of all shapes');
 }
 // Shapes MuMax3 would silently drop: empty, fully outside the simulation area, or never reaching SetGeom.
+// ponytail: analytic xy bounding boxes only (z extent and cell-centre sampling are not checked); shapes
+// with unknown extent (RotX/RotY, Inverse, ...) are never reported as outside.
 function geomChecks(env, prog) {
   const out = [], box = meshBB(), geom = env.items.filter(i => i.kind === 'geom').pop();
   const inGeom = new Set(), walk = n => { if (!inGeom.has(n)) { inGeom.add(n); n.k.forEach(walk); } };
@@ -1131,9 +1145,9 @@ function buildLegend() {
   const swatch = (col, key, what) => {
     const c = document.createElement('input'); c.type = 'color'; c.className = 'sw'; c.value = hex(col);
     c.title = `Colour of ${what} (right-click: automatic colour)`; c.setAttribute('aria-label', c.title);
-    c.oninput = () => { S.colors[key] = c.value; scheduleRender(); };
+    c.oninput = () => { S.colors[key] = c.value; scheduleRender(); scheduleSave(); };
     c.onchange = () => buildLegend();
-    c.oncontextmenu = e => { e.preventDefault(); delete S.colors[key]; buildLegend(); scheduleRender(); };
+    c.oncontextmenu = e => { e.preventDefault(); delete S.colors[key]; buildLegend(); scheduleRender(); scheduleSave(); };
     return c;
   };
   if (S.colorBy === 'region' && magnetShape()) {
@@ -1801,6 +1815,7 @@ $('expSvg').onclick = exportSvg;
 $('impSvg').onclick = () => $('file').click();
 $('file').onchange = async e => { const f = e.target.files[0]; if (f) importSvg(await f.text()); e.target.value = ''; };
 $('expPng').onclick = exportPng;
+$('example').onclick = () => { S.sel = []; S.panel = null; setText(EXAMPLE); fit(); };
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(srcEl.value); flash('ok', 'Script copied'); } catch { srcEl.select(); } };
 let typeT = 0, histT = 0;
 srcEl.addEventListener('input', () => { clearTimeout(typeT); clearTimeout(histT); typeT = setTimeout(run, 120); histT = setTimeout(() => pushHist(srcEl.value), 700); });
@@ -1822,7 +1837,8 @@ new ResizeObserver(() => {
   const W = Math.round(wrapEl.clientWidth * S.R), Hh = Math.round(wrapEl.clientHeight * S.R);
   if (W === S.W && Hh === S.H) return;
   const first = !S.W; S.W = cv.width = W; S.H = cv.height = Hh;
-  if (first) fit(); else scheduleRender();
+  if (first && S.savedView) { Object.assign(S.view, S.savedView); scheduleRender(); hud(); }   // restored zoom / pan
+  else if (first) fit(); else scheduleRender();
 }).observe(wrapEl);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleRender);
 
@@ -1855,7 +1871,9 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleRe
     sp.addEventListener('pointermove', move); sp.addEventListener('pointerup', up); sp.addEventListener('pointercancel', up);
   }));
   // Double-click a separator to restore the default sizes
-  document.querySelectorAll('.split').forEach(sp => sp.addEventListener('dblclick', () => { panes.forEach(p => p.style.flexGrow = ''); save(); }));
+  const reset = () => { panes.forEach(p => p.style.flexGrow = ''); save(); };
+  document.querySelectorAll('.split').forEach(sp => sp.addEventListener('dblclick', reset));
+  $('resetPanes').onclick = reset;
 })();
 
 // Light/dark toggle. Starts from the saved choice or the system setting.
@@ -1898,7 +1916,27 @@ cheese:= sq.sub(hole1).sub(hole2)// subtract the circles from the square (makes 
 angle := 30*pi/180
 setgeom(cheese.rotz(angle))
 `;
-srcEl.value = EXAMPLE; run(); pushHist(srcEl.value);
+let saved = null;
+try { saved = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
+if (saved && saved.colors && typeof saved.colors === 'object') S.colors = saved.colors;
+const restored = saved && typeof saved.script === 'string' && saved.script.trim() !== '' && saved.script !== EXAMPLE;
+const ui = saved && saved.ui && typeof saved.ui === 'object' ? saved.ui : null;
+if (ui) {   // inputs first, so the first run() already uses them
+  if (ui.layer != null) $('layer').value = ui.layer;
+  if (typeof ui.drag === 'boolean') $('dragOn').checked = ui.drag;
+  if ([...$('smooth').options].some(o => o.value === ui.smooth)) $('smooth').value = ui.smooth;
+  if ([...$('polarity').options].some(o => o.value === ui.polarity)) $('polarity').value = ui.polarity;
+  if (typeof ui.bitmap === 'boolean') $('bitmap').checked = ui.bitmap;
+  if (ui.vis && typeof ui.vis === 'object') S.vis = ui.vis;
+  const v = ui.view; if (v && [v.cx, v.cy, v.s].every(Number.isFinite) && v.s > 0) S.savedView = { cx: v.cx, cy: v.cy, s: v.s };
+}
+srcEl.value = restored ? saved.script : EXAMPLE; run(); pushHist(srcEl.value);
+if (ui) {   // switches that need the mesh from the script
+  if (ui.colorBy === 'region') setColorBy('region');
+  if (ui.mode === 'cells' && S.mesh) $('vCells').onclick();
+  if (ui.tiling === 'pbc' && S.mesh) setTiling('pbc');
+}
+if (restored) flash('info', 'Restored the script autosaved in this browser. "Example" loads the example again.');
 </script>
 </body>
 </html>
