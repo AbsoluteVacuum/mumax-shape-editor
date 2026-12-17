@@ -111,6 +111,15 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 #props .from { font: italic 11px var(--font-code); color: var(--muted); }
 #bashbar[hidden] { display: none; }
 #bashbar .bv { font: 12px var(--font-code); color: var(--ink); }
+#exMenu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18); max-width: min(420px, 92vw); max-height: 70vh; overflow: auto; }
+#exMenu button { display: grid; grid-template-columns: 1fr; row-gap: 2px; width: 100%; text-align: left; white-space: normal; border-color: transparent; padding: 6px 8px; }
+#exMenu button:has(img) { grid-template-columns: auto 1fr; grid-template-rows: auto 1fr; column-gap: 10px; }
+#exMenu b, #exMenu small { grid-column: -2; }   /* title above description, next to the preview if there is one */
+#exMenu button:hover, #exMenu button:focus-visible { border-color: var(--accent); }
+#exMenu img { grid-row: span 2; width: 96px; height: 64px; object-fit: contain; background: var(--canvas); border: 1px solid var(--line); border-radius: 3px; }
+#exMenu b { font-weight: 600; }
+#exMenu small { color: var(--muted); }
 #props .add { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px 12px; }
 
 .stage { display: flex; flex-direction: column; min-width: 300px; min-height: 0; flex: 2.8 1 0px; }
@@ -195,7 +204,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
     <button id="resetPanes" title="Restore the default sizes of the script, messages and canvas panes (or double-click a separator)">Reset panes</button>
     <a id="repo" href="https://github.com/AbsoluteVacuum/mumax-shape-editor" target="_blank" rel="noopener" title="Source code, documentation and issues on GitHub">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-      <span>Source</span>
+      <span>GitHub</span>
     </a>
     <button id="themeToggle" type="button" title="Switch between light and dark mode" aria-label="Switch to dark mode">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path id="themeIcon" d=""/></svg>
@@ -206,7 +215,7 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
 
 <main>
   <section class="side">
-    <div class="panehead"><span>mx3 script</span><span class="cluster"><button id="example" title="Replace the script with the example (undo brings yours back)">Example</button><button id="copy">Copy</button></span></div>
+    <div class="panehead"><span>mx3 script</span><span class="cluster"><button id="examples" popovertarget="exMenu" aria-haspopup="menu" title="Load an example script (undo brings yours back)">Examples ▾</button><button id="copy">Copy</button></span></div>
     <textarea id="src" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="mx3 script"></textarea>
     <div class="split h" role="separator" aria-orientation="horizontal" title="Drag to resize"></div>
     <ul id="msgs" aria-live="polite"></ul>
@@ -236,6 +245,108 @@ body.resizing.v { cursor: col-resize; } body.resizing.h { cursor: row-resize; }
     <div class="hint">Drag a shape to move it (snaps to cell edges and centres, hold Shift for free movement) · Shift+click to multi-select · Alt+drag moves the inner variable under the cursor · Double-click to edit parameters · Wheel to zoom, drag empty space to pan · Arrow keys nudge</div>
   </section>
 </main>
+<div id="exMenu" popover role="menu" aria-label="Examples"></div>
+
+<!-- Example scripts: plain text (no JS escaping, so bash ${...} stays as written), listed in this order in the
+     Examples menu. data-title / data-desc label the entry; an optional data-preview="<image URL or data: URI>"
+     adds a thumbnail. The first example is the default script. -->
+<script type="text/x-mx3" id="ex-cheese" data-title="Rotating cheese" data-desc="Boolean operations: a square with two holes, rotated">
+// Example: rotating cheese.
+// Edit freely: every Shape line is drawn live.
+setgridsize(128, 128, 1)
+setcellsize(2e-9, 2e-9, 2e-9)
+
+d      := 200e-9
+sq     := rect(d, d)                 // square with side d
+
+h     := 50e-9
+hole  := cylinder(h, h)              // circle with diameter h
+hole1 := hole.transl(100e-9, 0, 0)   // translated circle #1
+hole2 := hole.transl(0, -50e-9, 0)   // translated cricle #2
+cheese:= sq.sub(hole1).sub(hole2)// subtract the circles from the square (makes holes).
+angle := 30*pi/180
+setgeom(cheese.rotz(angle))
+</script>
+<script type="text/x-mx3" id="ex-coupler" data-title="Magnonic directional coupler" data-desc="Directional coupler 2 of the spin-wave half-adder (Wang et al., Nat. Electron. 2020); bash variables for angle, distance and coupled length">
+// Example: directional coupler 2 of the magnonic half-adder in
+// Q. Wang et al., "A magnonic directional coupler for integrated magnonic half-adders",
+// Nature Electronics 3, 765 (2020), Fig. 3c: YIG waveguides of width w = 100 nm and thickness 30 nm,
+// gap 10 nm over the coupled length L2 = 3 µm, bends at φ = 20°, output distance d2 = 210 nm.
+// Material in the paper (not used by the previewer): Msat = 1.4e5, Aex = 3.5e-12, alpha = 2e-4.
+// Only standard MuMax3 shapes: rect / circle with rotz, transl and add.
+//
+// The bash variables are filled in by a sweep script
+// the "//bash: " prefix allows bash arrays and variables that are indexed from them
+//bash: PHIS=(10 15 20)
+//bash: PHI=${PHIS[PHIID]}      # angle between the waveguides, degrees
+//bash: D2S=(200 210 220)
+//bash: D2=${D2S[ID2]}      # edge-to-edge distance of the outputs, nm
+//bash: L2S=(2000 2500 3000)
+//bash: L2=${L2S[ID3]}     # coupled length, nm
+//bash: GAPS=(10 20 30)
+//bash: GAP=${GAPS[ID4]}     # coupled length, nm
+
+setgridsize(1024, 128, 1)
+setcellsize(5e-9, 5e-9, 30e-9)
+
+w    := 100e-9                    // waveguide width
+gap  := $GAP * 1e-9                     // gap in the coupled section (delta2)
+phi  := $PHI * pi / 180
+d2   := $D2 * 1e-9
+L    := $L2 * 1e-9
+far  := 6e-6                      // long enough to leave the simulation area
+
+y1   := 155e-9                    // centre line of waveguide 1
+yc   := y1 - w - gap              // waveguide 2, coupled section
+yo   := y1 - w - d2               // waveguide 2, output
+dx   := (d2 - gap) / tan(phi)     // horizontal extent of one bend
+lb   := (d2 - gap) / sin(phi)     // length of one bend along the guide
+
+wg1   := rect(far, w).transl(0, y1, 0)
+input := rect(lb, w).rotz(phi).transl(-L/2 - dx/2, (yc + yo) / 2, 0)    // input arm, rising at phi
+cpl   := rect(L, w).transl(0, yc, 0)
+bend  := rect(lb, w).rotz(-phi).transl(L/2 + dx/2, (yc + yo) / 2, 0)    // output bend, falling at phi
+out2  := rect(far, w).transl(L/2 + dx + far/2, yo, 0)
+joint := circle(w)                                                       // rounds the outer corner of each bend
+wg2   := input.add(joint.transl(-L/2, yc, 0)).add(cpl).add(joint.transl(L/2, yc, 0)).add(bend).add(joint.transl(L/2 + dx, yo, 0)).add(out2)
+
+setgeom(wg1.add(wg2))
+</script>
+<script type="text/x-mx3" id="ex-antidots" data-title="Finite antidot lattice" data-desc="NX × NY circular holes in a film with standard .Repeat() and .Intersect(); bash arrays for diameter, periods and counts">
+// Example: finite antidot lattice, built only with standard MuMax3 shapes.
+// An infinite lattice of holes (.Repeat) is cut to NX × NY holes (.Intersect with a window)
+// and subtracted from the film.
+//
+// Bash sweep: a job script loops over the indices (ID, IPX, ...); here the Sweep switches set them.
+//bash: DIAMS=(40 60 80)       # hole diameter, nm
+//bash: PXS=(100 120 150)      # period along x, nm
+//bash: PYS=(100 120 150)      # period along y, nm
+//bash: NXS=(3 4 6 8)          # number of holes along x
+//bash: NYS=(3 4 6 8)          # number of holes along y
+//bash: DIAM=${DIAMS[$ID]}
+//bash: PX=${PXS[$IPX]}
+//bash: PY=${PYS[$IPY]}
+//bash: NX=${NXS[$INX]}
+//bash: NY=${NYS[$INY]}
+
+setgridsize(320, $NY * $PY /4, 1)
+setcellsize(4e-9, 4e-9, 10e-9)
+SetPBC(0,0,0)
+
+diam := $DIAM * 1e-9
+px   := $PX * 1e-9
+py   := $PY * 1e-9
+nx   := $NX
+ny   := $NY
+
+// Repeat puts holes at multiples of the period; shifting by (1 - n) * p / 2 centres the
+// n holes on the origin for odd and even n, and the window edges then fall halfway between holes.
+lattice := circle(diam).repeat(px, py, 0).transl((1 - nx) * px / 2, (1 - ny) * py / 2, 0)
+holes   := lattice.intersect(rect(nx * px, ny * py))
+film    := holes.Inverse()
+setgeom(film)
+
+</script>
 
 <script>
 'use strict';
@@ -1815,7 +1926,29 @@ $('expSvg').onclick = exportSvg;
 $('impSvg').onclick = () => $('file').click();
 $('file').onchange = async e => { const f = e.target.files[0]; if (f) importSvg(await f.text()); e.target.value = ''; };
 $('expPng').onclick = exportPng;
-$('example').onclick = () => { S.sel = []; S.panel = null; setText(EXAMPLE); fit(); };
+// Examples menu, built from the <script type="text/x-mx3"> blocks (a data-preview attribute adds a thumbnail)
+const EXAMPLES = [...document.querySelectorAll('script[type="text/x-mx3"]')].map(el => ({
+  id: el.id, title: el.dataset.title || el.id, desc: el.dataset.desc || '', preview: el.dataset.preview || '',
+  script: el.textContent.replace(/^\n/, ''),
+}));
+function loadExample(ex) { S.sel = []; S.panel = null; setText(ex.script); fit(); }
+(() => {
+  const menu = $('exMenu'), btn = $('examples');
+  EXAMPLES.forEach(ex => {
+    const b = document.createElement('button'); b.setAttribute('role', 'menuitem');
+    if (ex.preview) { const img = document.createElement('img'); img.src = ex.preview; img.alt = ''; b.append(img); }
+    const t = document.createElement('b'), d = document.createElement('small'); t.textContent = ex.title; d.textContent = ex.desc;
+    b.append(t, d); b.onclick = () => { menu.hidePopover(); loadExample(ex); };
+    menu.append(b);
+  });
+  menu.addEventListener('toggle', e => {   // open below the button, kept inside the window
+    if (e.newState !== 'open') return;
+    const r = btn.getBoundingClientRect();
+    menu.style.top = r.bottom + 4 + 'px';
+    menu.style.left = Math.max(4, Math.min(r.left, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.querySelector('button')?.focus();
+  });
+})();
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(srcEl.value); flash('ok', 'Script copied'); } catch { srcEl.select(); } };
 let typeT = 0, histT = 0;
 srcEl.addEventListener('input', () => { clearTimeout(typeT); clearTimeout(histT); typeT = setTimeout(run, 120); histT = setTimeout(() => pushHist(srcEl.value), 700); });
@@ -1900,26 +2033,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleRe
   sync();
 })();
 
-const EXAMPLE = `// Example: rotating cheese.
-// Edit freely: every Shape line is drawn live.
-setgridsize(128, 128, 1)
-setcellsize(2e-9, 2e-9, 2e-9)
-
-d      := 200e-9
-sq     := rect(d, d)                 // square with side d
-
-h     := 50e-9
-hole  := cylinder(h, h)              // circle with diameter h
-hole1 := hole.transl(100e-9, 0, 0)   // translated circle #1
-hole2 := hole.transl(0, -50e-9, 0)   // translated cricle #2
-cheese:= sq.sub(hole1).sub(hole2)// subtract the circles from the square (makes holes).
-angle := 30*pi/180
-setgeom(cheese.rotz(angle))
-`;
 let saved = null;
 try { saved = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
 if (saved && saved.colors && typeof saved.colors === 'object') S.colors = saved.colors;
-const restored = saved && typeof saved.script === 'string' && saved.script.trim() !== '' && saved.script !== EXAMPLE;
+const hasSaved = saved && typeof saved.script === 'string' && saved.script.trim() !== '';
+const restored = hasSaved && !EXAMPLES.some(ex => ex.script === saved.script);   // own work, not an untouched example
 const ui = saved && saved.ui && typeof saved.ui === 'object' ? saved.ui : null;
 if (ui) {   // inputs first, so the first run() already uses them
   if (ui.layer != null) $('layer').value = ui.layer;
@@ -1930,13 +2048,13 @@ if (ui) {   // inputs first, so the first run() already uses them
   if (ui.vis && typeof ui.vis === 'object') S.vis = ui.vis;
   const v = ui.view; if (v && [v.cx, v.cy, v.s].every(Number.isFinite) && v.s > 0) S.savedView = { cx: v.cx, cy: v.cy, s: v.s };
 }
-srcEl.value = restored ? saved.script : EXAMPLE; run(); pushHist(srcEl.value);
+srcEl.value = hasSaved ? saved.script : EXAMPLES[0].script; run(); pushHist(srcEl.value);
 if (ui) {   // switches that need the mesh from the script
   if (ui.colorBy === 'region') setColorBy('region');
   if (ui.mode === 'cells' && S.mesh) $('vCells').onclick();
   if (ui.tiling === 'pbc' && S.mesh) setTiling('pbc');
 }
-if (restored) flash('info', 'Restored the script autosaved in this browser. "Example" loads the example again.');
+if (restored) flash('info', 'Restored the script autosaved in this browser. "Examples" loads an example instead (Undo brings this back).');
 </script>
 </body>
 </html>
